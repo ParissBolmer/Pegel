@@ -213,9 +213,9 @@ section[hidden]{display:none}
 .ruler span{flex:1;text-align:center}
 .ruler span.q{color:transparent}
 
-/* Welle: drei Stufen statt Skala */
+/* Tippfragen: wenige Stufen statt Skala */
 .phase-ask{font-size:13.5px;color:var(--ink-2);margin:-3px 0 8px}
-.phase{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.phase{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:5px}
 .phase button{
   display:flex;flex-direction:column;align-items:center;gap:5px;
   padding:9px 4px 10px;border:1px solid var(--rule);border-radius:var(--r);
@@ -533,7 +533,8 @@ nav svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.6;st
   <div class="stats" id="stats"></div>
 
   <div id="phaseBlock" hidden>
-    <div class="sec" id="phaseTitle"></div>
+    <div class="sec">Vergleich nach Antwort</div>
+    <div class="chips" id="phaseCtl"></div>
     <div id="phaseStats"></div>
   </div>
 
@@ -547,7 +548,12 @@ nav svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.6;st
   <div id="paramEditor"></div>
   <div class="btn-row">
     <button class="btn ghost" id="addParam">Parameter hinzufügen</button>
-    <button class="btn ghost" id="addPhase" hidden>Welle hinzufügen</button>
+  </div>
+  <div class="btn-row" id="addChoice"></div>
+  <div id="archiveBlock" hidden>
+    <div class="sec">Archiv</div>
+    <p class="hint">Wird nicht mehr abgefragt. Die alten Werte bleiben in der Sicherung und lassen sich im Verlauf einblenden.</p>
+    <div id="archiveList"></div>
   </div>
 
   <div class="sec">Sicherung</div>
@@ -626,9 +632,9 @@ const Store = {
 
 const PENS = ["--pen-0","--pen-1","--pen-2","--pen-3","--pen-4","--pen-5","--pen-6","--pen-7"];
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-/* Die Welle hat keinen Stift und verschiebt deshalb auch keine Farben. */
-const penColor = i => isPhase(data.params[i]) ? css("--ink-2")
-  : css(PENS[scaleParams().indexOf(data.params[i]) % PENS.length]);
+/* Tippfragen haben keinen Stift und verschieben deshalb auch keine Farben. */
+const penColor = i => isChoice(data.params[i]) ? css("--ink-2")
+  : css(PENS[data.params.filter(p => !isChoice(p)).indexOf(data.params[i]) % PENS.length]);
 
 function rgba(hex, a){
   const h = hex.replace("#","").trim();
@@ -639,32 +645,57 @@ function rgba(hex, a){
 
 /* ---------- Zustand ---------- */
 let data = { params: [], entries: {}, notes: {} };
-let view = { tab:"entry", date: todayKey(), range: 90, ma: 7, hidden: {}, pair: null };
+let view = { tab:"entry", date: todayKey(), range: 90, ma: 7, hidden: {}, pair: null, cmp: null };
 let saveTimer = null, noteTimer = null;
 
-const DEFAULT_PARAMS = ["Schlaf","Energie","Konzentration","Stimmung","Bewegung","Stress"];
+const DEFAULT_PARAMS = ["Schlaf","Energie","Konzentration","Stimmung","Bewegung"];
 
-/* ---------- Welle: Tief / Dazwischen / Hoch, gespeichert als 1 / 2 / 3 ----------
-   Eine Rangfolge, keine Messskala: wird nie gemittelt und nie korreliert. */
-const PHASES = [
-  { v:1, name:"Tief",       cx:14.5, cy:22 },
-  { v:2, name:"Dazwischen", cx:29,   cy:13 },
-  { v:3, name:"Hoch",       cx:43.5, cy:4 }
-];
-const isPhase = p => !!p && p.type === "phase";
-const scaleParams = () => data.params.filter(p => !isPhase(p));
-const phaseParam  = () => data.params.find(isPhase);
-const phaseName   = v => { const f = PHASES.find(x => x.v === v); return f ? f.name : ""; };
-const showVal     = (p, v) => isPhase(p) ? phaseName(v) : v;
-function parsePhase(raw){
-  const f = PHASES.find(x => x.name.toLowerCase() === raw.toLowerCase() || String(x.v) === raw);
-  return f ? f.v : null;
+/* ---------- Tippfragen ----------
+   Gespeichert als 1, 2, 3 in der Reihenfolge von opts. Das ist eine
+   Rangfolge, keine Messskala: wird nie gemittelt und nie korreliert. */
+const KINDS = {
+  phase:   { name:"Seelische Welle", ask:"Wo stehst du gerade in deinem seelischen Auf und Ab?", opts:["Tief","Dazwischen","Hoch"] },
+  tension: { name:"Innere Anspannung", ask:"Wie aufgedreht bist du innerlich?", opts:["Ruhig","Normal","Unter Strom"] },
+  head:    { name:"Kopfschmerzen", ask:"", opts:["Keine","Leicht","Stark"] },
+  ill:     { name:"Krank", ask:"Fühlst du dich heute krank?", opts:["Nein","Ja"] },
+  late:    { name:"Späte Arbeit", ask:"Hast du gestern Abend lange gearbeitet?", opts:["Nein","Ja"] }
+};
+const WAVE_DOTS = [[14.5,22],[29,13],[43.5,4]];
+const isChoice = p => !!p && !!KINDS[p.type];
+const optsOf   = p => KINDS[p.type].opts;
+const liveParams   = () => data.params.filter(p => !p.archived);
+const scaleParams  = () => liveParams().filter(p => !isChoice(p));
+const choiceParams = () => liveParams().filter(isChoice);
+const showVal = (p, v) => isChoice(p) ? (optsOf(p)[v-1] || "") : v;
+/* Im Verlauf an: Skalen und Welle; Archiv und übrige Tippfragen erst auf Antippen. */
+const isShown = p => view.hidden[p.id] === undefined
+  ? !p.archived && (!isChoice(p) || p.type === "phase") : !view.hidden[p.id];
+/* Nur Wörter, keine Ziffern: sonst würde eine alte 1–10-Spalte falsch gelesen. */
+function parseChoice(p, raw){
+  const i = optsOf(p).findIndex(o => o.toLowerCase() === raw.toLowerCase());
+  return i < 0 ? null : i + 1;
 }
-/* Einmalig anlegen; wer sie entfernt, bekommt sie nicht ungefragt zurück. */
-function ensurePhase(){
-  if(data.phaseSeen) return false;
-  data.phaseSeen = true;
-  if(!phaseParam()) data.params.unshift({ id: uid(), name: "Welle", type: "phase" });
+const newChoice = t => ({ id: uid(), name: KINDS[t].name, type: t });
+const OLD_SCALE = " (1–10)";
+
+/* Einmalige Umstellung. Läuft pro Datenbestand genau einmal, damit
+   entfernte Fragen nicht ungefragt zurückkommen. */
+function migrate(){
+  if(data.schema >= 2) return false;
+  data.schema = 2;
+  const has = t => data.params.some(p => p.type === t);
+  const swap = (re, t) => {
+    const i = data.params.findIndex(p => !isChoice(p) && !p.archived && re.test(p.name.trim()));
+    if(i >= 0){
+      const old = data.params[i];
+      old.name += OLD_SCALE; old.archived = true;
+      if(!has(t)) data.params.splice(i, 0, newChoice(t));
+    }else if(!has(t)) data.params.push(newChoice(t));
+  };
+  swap(/^stress$/i, "tension");
+  swap(/^kopfschmerz(en)?$/i, "head");
+  ["ill","late"].forEach(t => { if(!has(t)) data.params.push(newChoice(t)); });
+  if(!has("phase")) data.params.unshift(newChoice("phase"));
   return true;
 }
 
@@ -791,8 +822,9 @@ let entryRows = [];
 
 function dayFill(k){
   const day = data.entries[k] || {};
-  const n = data.params.filter(p => day[p.id] != null).length;
-  return data.params.length ? n / data.params.length : 0;
+  const live = liveParams();
+  const n = live.filter(p => day[p.id] != null).length;
+  return live.length ? n / live.length : 0;
 }
 
 function renderWeekbar(){
@@ -843,7 +875,7 @@ function renderEntry(){
   host.innerHTML = "";
   const day = data.entries[k] || {};
 
-  if(!data.params.length){
+  if(!liveParams().length){
     host.innerHTML = '<div class="empty" style="margin-top:22px"><b>Noch nichts eingerichtet</b>' +
       'Lege im Tab Daten fest, was du täglich festhalten willst.</div>';
     document.getElementById("status").hidden = true;
@@ -853,7 +885,8 @@ function renderEntry(){
   document.getElementById("noteBlock").hidden = false;
 
   data.params.forEach((p, i) => {
-    if(isPhase(p)){ host.appendChild(phaseRow(p, k, day[p.id])); return; }
+    if(p.archived) return;
+    if(isChoice(p)){ host.appendChild(choiceRow(p, k, day[p.id])); return; }
     const col = penColor(i);
     let cur = day[p.id] != null ? day[p.id] : null;
 
@@ -966,24 +999,24 @@ function renderEntry(){
   refreshStatus();
 }
 
-function phaseRow(p, k, cur){
+function choiceRow(p, k, cur){
   const wrap = document.createElement("div");
   wrap.className = "param";
   wrap.innerHTML = '<div class="param-head"><span class="param-name"></span></div>' +
-    '<div class="phase-ask">Wo stehst du gerade in deinem Auf und Ab?</div>' +
+    (KINDS[p.type].ask ? '<div class="phase-ask">' + KINDS[p.type].ask + '</div>' : "") +
     '<div class="phase" role="group"></div>';
   wrap.querySelector(".param-name").textContent = p.name;
   const box = wrap.querySelector(".phase");
   box.setAttribute("aria-label", p.name);
   const paint = () => [...box.children].forEach((b, i) =>
-    b.setAttribute("aria-pressed", String(PHASES[i].v === cur)));
-  PHASES.forEach(ph => {
+    b.setAttribute("aria-pressed", String(i + 1 === cur)));
+  optsOf(p).forEach((name, i) => {
     const b = document.createElement("button");
-    b.innerHTML = '<svg viewBox="0 0 58 26" aria-hidden="true">' +
+    b.innerHTML = (p.type === "phase" ? '<svg viewBox="0 0 58 26" aria-hidden="true">' +
       '<path d="M2 11C6 17 10 22 14.5 22C24 22 34 4 43.5 4C48 4 52 9 56 15"/>' +
-      '<circle cx="' + ph.cx + '" cy="' + ph.cy + '" r="4"/></svg>' + ph.name;
+      '<circle cx="' + WAVE_DOTS[i][0] + '" cy="' + WAVE_DOTS[i][1] + '" r="4"/></svg>' : "") + name;
     b.addEventListener("click", () => {
-      cur = cur === ph.v ? null : ph.v;   /* nochmal tippen löscht */
+      cur = cur === i + 1 ? null : i + 1;   /* nochmal tippen löscht */
       paint(); setValue(k, p.id, cur);
     });
     box.appendChild(b);
@@ -994,12 +1027,13 @@ function phaseRow(p, k, cur){
 
 function refreshStatus(){
   const day = data.entries[view.date] || {};
-  const filled = data.params.filter(p => day[p.id] != null).length;
+  const live = liveParams();
+  const filled = live.filter(p => day[p.id] != null).length;
   const st = document.getElementById("status");
   if(filled){
     st.hidden = false;
     document.getElementById("statusText").textContent =
-      filled + " von " + data.params.length + " erfasst, gespeichert";
+      filled + " von " + live.length + " erfasst, gespeichert";
   }else{
     st.hidden = true;
   }
@@ -1063,7 +1097,7 @@ function daysInView(){
   while(cur <= last && guard++ < 4000){ out.push(cur); cur = shiftKey(cur, 1); }
   return out;
 }
-function activeParams(){ return scaleParams().filter(p => !view.hidden[p.id]); }
+function activeParams(){ return data.params.filter(p => !isChoice(p) && isShown(p)); }
 function avgOf(arr){
   const v = arr.filter(x => x != null);
   return v.length ? v.reduce((s,x)=>s+x,0)/v.length : null;
@@ -1085,10 +1119,10 @@ function renderTrend(animate){
   leg.innerHTML = "";
   data.params.forEach((p,i) => {
     const b = document.createElement("button");
-    b.setAttribute("aria-pressed", String(!view.hidden[p.id]));
+    b.setAttribute("aria-pressed", String(isShown(p)));
     b.innerHTML = '<span class="bar" style="background:' + penColor(i) + '"></span>';
     b.appendChild(document.createTextNode(p.name));
-    b.addEventListener("click", () => { view.hidden[p.id] = !view.hidden[p.id]; renderTrend(false); });
+    b.addEventListener("click", () => { view.hidden[p.id] = isShown(p); renderTrend(false); });
     leg.appendChild(b);
   });
 
@@ -1104,9 +1138,8 @@ function renderTrend(animate){
 function drawChart(days, animate){
   const cv = document.getElementById("chart");
   const cssW = cv.parentElement.clientWidth;
-  const pp = phaseParam();
-  const band = pp && !view.hidden[pp.id] ? { name: pp.name, raw: seriesFor(pp.id, days) } : null;
-  const cssH = band ? 296 : 260;
+  const bands = choiceParams().filter(isShown).map(p => ({ p: p, raw: seriesFor(p.id, days) }));
+  const cssH = 260 + bands.length * 36;
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   cv.width = Math.round(cssW*dpr); cv.height = Math.round(cssH*dpr);
   cv.style.height = cssH + "px";
@@ -1114,10 +1147,10 @@ function drawChart(days, animate){
   g.setTransform(dpr,0,0,dpr,0,0);
   g.clearRect(0,0,cssW,cssH);
 
-  const L=28, R=12, T=16, B=band ? 58 : 22;
+  const L=28, R=12, T=16, B=22 + bands.length * 36;
   const w = cssW-L-R, h = cssH-T-B;
 
-  if(days.length < 2 || (!activeParams().length && !band)){
+  if(days.length < 2 || (!activeParams().length && !bands.length)){
     plot = null;
     g.fillStyle = css("--ink-3"); g.font = "13px " + css("--sans");
     g.textAlign = "center";
@@ -1132,7 +1165,7 @@ function drawChart(days, animate){
     return { name: p.name, color: penColor(idx), raw: raw, ma: movingAvg(raw, view.ma) };
   });
 
-  plot = { g, days, layers, band, L, R, T, B, w, h, cssW, cssH,
+  plot = { g, days, layers, bands, L, R, T, B, w, h, cssW, cssH,
            X: i => L + (days.length===1 ? w/2 : (i/(days.length-1))*w),
            Y: v => T + h - ((v-1)/9)*h };
 
@@ -1148,7 +1181,7 @@ function drawChart(days, animate){
 
 function paintChart(prog, hi){
   if(!plot) return;
-  const { g, days, layers, band, L, T, w, h, cssW, cssH, X, Y } = plot;
+  const { g, days, layers, bands, L, T, w, h, cssW, cssH, X, Y } = plot;
   g.clearRect(0, 0, cssW, cssH);
 
   /* Raster */
@@ -1181,15 +1214,19 @@ function paintChart(prog, hi){
   /* Kurven, links nach rechts aufgedeckt */
   g.save();
   g.beginPath(); g.rect(L-2, 0, (L + w*prog + 1)-(L-2), cssH); g.clip();
-  if(band){   /* Welle als Streifen unter der Kurve: Balkenhöhe = Stufe */
+  bands.forEach((bd, n) => {   /* Tippfragen als Streifen unter der Kurve */
     const step = w / (days.length-1), bw = Math.max(1, Math.min(14, step*0.8));
+    const base = T + h + 22 + (n+1)*36 - 4, top = optsOf(bd.p).length - 1;
+    g.fillStyle = css("--ink-3"); g.font = "10px " + css("--sans"); g.textAlign = "left";
+    g.fillText(bd.p.name + ": hoher Balken = " + optsOf(bd.p)[top], L, base - 21);
     g.fillStyle = css("--ink-2");
-    band.raw.forEach((v,i) => {
+    bd.raw.forEach((v,i) => {
       if(v == null) return;
       const x0 = Math.max(L, X(i)-bw/2), x1 = Math.min(L+w, X(i)+bw/2);
-      g.fillRect(x0, cssH-4-v*9, x1-x0, v*9);
+      const hgt = 2 + (v-1)/top*15;
+      g.fillRect(x0, base-hgt, x1-x0, hgt);
     });
-  }
+  });
   layers.forEach(ly => {
     let pen = false;
     g.lineJoin = "round"; g.lineCap = "round";
@@ -1270,11 +1307,12 @@ function paintChart(prog, hi){
       any = true;
       html += '<div><span style="background:' + ly.color + '"></span>' + ly.name + " " + v + '</div>';
     });
-    if(plot.band && plot.band.raw[i] != null){
+    plot.bands.forEach(bd => {
+      if(bd.raw[i] == null) return;
       any = true;
       html += '<div><span style="background:var(--ink-2)"></span>' +
-              escapeHtml(plot.band.name) + " " + phaseName(plot.band.raw[i]) + '</div>';
-    }
+              escapeHtml(bd.p.name) + ": " + showVal(bd.p, bd.raw[i]) + '</div>';
+    });
     if(!any) html += '<div style="color:var(--ink-3)">nichts erfasst</div>';
     ro.innerHTML = html;
     ro.classList.add("on");
@@ -1332,7 +1370,7 @@ function renderStats(days){
   });
 }
 
-/* ---------- Welle auswerten ---------- */
+/* ---------- Tippfragen auswerten ---------- */
 /* Eine Welle reicht vom Beginn eines Tiefs bis zum Beginn des nächsten,
    sofern dazwischen ein Hoch lag. Unbeobachtete Anfänge zählen nicht:
    das erste Tief der Aufzeichnung und das erste nach mehr als 7 Tagen Lücke. */
@@ -1354,40 +1392,57 @@ function waveLengths(id){
   });
   return out;
 }
-function renderPhase(days){
-  const p = phaseParam();
-  document.getElementById("phaseBlock").hidden = !p;
-  if(!p) return;
-  document.getElementById("phaseTitle").textContent = p.name;
-  const host = document.getElementById("phaseStats");
-  const ph = seriesFor(p.id, days);
-  const count = PHASES.map(x => ph.filter(v => v === x.v).length);
-  if(!count.some(Boolean)){
-    host.innerHTML = '<div class="empty">Noch keine Angabe im gewählten Zeitraum.</div>';
-    return;
-  }
-  const MIN = 5;
-  const rows = scaleParams().map(q => {
-    const s = seriesFor(q.id, days);
-    return '<tr><th scope="row">' + escapeHtml(q.name) + '</th>' + PHASES.map(x => {
-      const vals = s.filter((v, i) => v != null && ph[i] === x.v);
-      return '<td>' + (vals.length >= MIN ? num1(avgOf(vals)) : "—") + '</td>';
-    }).join("") + '</tr>';
-  }).join("");
-
-  const len = waveLengths(p.id).sort((a,b) => a-b);
+function waveText(id){
+  const len = waveLengths(id).sort((a,b) => a-b);
+  if(len.length < 3) return "Eine typische Wellenlänge steht hier ab drei vollständigen Wellen, bisher: " + len.length + ".";
   const m = len.length >> 1;
   const med = len.length % 2 ? len[m] : (len[m-1] + len[m]) / 2;
-  const txt = len.length >= 3
-    ? "Von Tief zu Tief vergehen bei dir im Mittel " + String(med).replace(".", ",") + " Tage (Median; kürzeste " +
-      len[0] + ", längste " + len[len.length-1] + "), aus " + len.length + " vollständigen Wellen aller erfassten Tage."
-    : "Eine typische Wellenlänge steht hier ab drei vollständigen Wellen, bisher: " + len.length + ".";
+  return "Von Tief zu Tief vergehen im Mittel " + String(med).replace(".", ",") + " Tage (Median; kürzeste " +
+    len[0] + ", längste " + len[len.length-1] + "), aus " + len.length + " vollständigen Wellen aller erfassten Tage. " +
+    "Liegen kürzeste und längste weit auseinander, ist es kein fester Rhythmus.";
+}
+function renderPhase(days){
+  const all = choiceParams();
+  document.getElementById("phaseBlock").hidden = !all.length;
+  if(!all.length) return;
+  const p = all.find(x => x.id === view.cmp) || all[0];
+  const ctl = document.getElementById("phaseCtl");
+  ctl.innerHTML = "";
+  all.forEach(x => {
+    const b = document.createElement("button");
+    b.className = "chip"; b.textContent = x.name;
+    b.setAttribute("aria-pressed", String(x === p));
+    b.addEventListener("click", () => { view.cmp = x.id; renderPhase(days); });
+    ctl.appendChild(b);
+  });
+
+  const host = document.getElementById("phaseStats");
+  const ph = seriesFor(p.id, days), opts = optsOf(p), MIN = 5;
+  const count = opts.map((_, o) => ph.filter(v => v === o+1).length);
+  if(!count.some(Boolean)){
+    host.innerHTML = '<div class="empty" style="margin-top:12px">Noch keine Antwort im gewählten Zeitraum.</div>';
+    return;
+  }
+  const row = (label, q, fmt) => {
+    const s = seriesFor(q.id, days);
+    return '<tr><th scope="row">' + escapeHtml(label) + '</th>' + opts.map((_, o) => {
+      const vals = s.filter((v, i) => v != null && ph[i] === o+1);
+      return '<td>' + (vals.length >= MIN ? fmt(vals) : "—") + '</td>';
+    }).join("") + '</tr>';
+  };
+  const rows = scaleParams().map(q => row(q.name, q, v => num1(avgOf(v)))).join("") +
+    all.filter(q => q !== p).map(q => {
+      const top = optsOf(q).length;
+      return row(q.name + ": " + optsOf(q)[top-1], q,
+        v => Math.round(100 * v.filter(x => x === top).length / v.length) + " %");
+    }).join("");
 
   host.innerHTML = '<table class="phase-tab"><thead><tr><th></th>' +
-    PHASES.map((x, i) => '<th scope="col">' + x.name + '<small>' + count[i] +
+    opts.map((x, i) => '<th scope="col">' + x + '<small>' + count[i] +
       (count[i] === 1 ? " Tag" : " Tage") + '</small></th>').join("") +
     '</tr></thead><tbody>' + rows + '</tbody></table>' +
-    '<p class="hint">Mittelwerte je Stufe, ab ' + MIN + ' Tagen.</p><p class="hint">' + txt + '</p>';
+    '<p class="hint">Mittelwerte und Anteile je Antwort, ab ' + MIN + ' Tagen. Bei wenigen Tagen sind Unterschiede oft Zufall.</p>' +
+    (p.type === "phase" ? '<p class="hint">' + waveText(p.id) + '</p>' : "");
 }
 
 /* ---------- Zusammenhänge im Klartext ---------- */
@@ -1416,7 +1471,7 @@ function renderFindings(days){
   const pairs = [];
   for(let i=0; i<ps.length; i++){
     for(let j=i+1; j<ps.length; j++){
-      if(isPhase(ps[i]) || isPhase(ps[j])) continue;
+      if([ps[i], ps[j]].some(q => isChoice(q) || q.archived)) continue;
       const res = pearson(series[i], series[j], 0);
       if(res.r != null) pairs.push({ i, j, r: res.r, n: res.n });
     }
@@ -1588,7 +1643,19 @@ const ICON_DEL  = '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h
 const ICON_NOTE = '<svg viewBox="0 0 24 24"><path d="M5 4h14v16l-7-4-7 4z"/></svg>';
 
 function renderData(){
-  document.getElementById("addPhase").hidden = !!phaseParam();
+  const add = document.getElementById("addChoice");
+  add.innerHTML = "";
+  Object.keys(KINDS).filter(t => !data.params.some(p => p.type === t)).forEach(t => {
+    const b = document.createElement("button");
+    b.className = "btn ghost"; b.textContent = "+ " + KINDS[t].name;
+    b.addEventListener("click", () => {
+      data.params.push(newChoice(t)); view.pair = null; queueSave(); renderAll();
+    });
+    add.appendChild(b);
+  });
+  const arch = document.getElementById("archiveList");
+  arch.innerHTML = "";
+  document.getElementById("archiveBlock").hidden = !data.params.some(p => p.archived);
   const host = document.getElementById("paramEditor");
   host.innerHTML = "";
   if(!data.params.length){
@@ -1615,17 +1682,27 @@ function renderData(){
     });
     row.appendChild(inp);
 
+    if(p.archived){
+      const back = document.createElement("button");
+      back.className = "chip"; back.textContent = "Wieder abfragen";
+      back.addEventListener("click", () => {
+        if(scaleParams().length >= 8){ toast("Mehr als acht Stifte hat der Plotter nicht"); return; }
+        delete p.archived; queueSave(); renderAll();
+      });
+      row.appendChild(back);
+    }
+
     const up = document.createElement("button");
     up.className = "mini"; up.innerHTML = ICON_UP;
-    up.setAttribute("aria-label", p.name + " nach oben"); up.disabled = (i === 0);
+    up.setAttribute("aria-label", p.name + " nach oben"); up.disabled = (p === liveParams()[0]);
     up.addEventListener("click", () => moveParam(i, -1));
-    row.appendChild(up);
+    if(!p.archived) row.appendChild(up);
 
     const dn = document.createElement("button");
     dn.className = "mini"; dn.innerHTML = ICON_DOWN;
-    dn.setAttribute("aria-label", p.name + " nach unten"); dn.disabled = (i === data.params.length-1);
+    dn.setAttribute("aria-label", p.name + " nach unten"); dn.disabled = (p === liveParams()[liveParams().length-1]);
     dn.addEventListener("click", () => moveParam(i, 1));
-    row.appendChild(dn);
+    if(!p.archived) row.appendChild(dn);
 
     const del = document.createElement("button");
     del.className = "mini del"; del.innerHTML = ICON_DEL;
@@ -1633,7 +1710,7 @@ function renderData(){
     del.addEventListener("click", () => removeParam(p));
     row.appendChild(del);
 
-    host.appendChild(row);
+    (p.archived ? arch : host).appendChild(row);
   });
 
   const keys = Object.keys(data.entries).sort().reverse();
@@ -1668,7 +1745,8 @@ function renderData(){
 }
 
 function moveParam(i, dir){
-  const j = i + dir;
+  let j = i + dir;
+  while(data.params[j] && data.params[j].archived) j += dir;
   if(j < 0 || j >= data.params.length) return;
   const t = data.params[i]; data.params[i] = data.params[j]; data.params[j] = t;
   view.pair = null;
@@ -1716,7 +1794,7 @@ function download(blob, filename){
 }
 function exportJson(){
   const payload = { app:"pegel", version:1, exported:new Date().toISOString(),
-                    phaseSeen:!!data.phaseSeen, params:data.params, entries:data.entries, notes:data.notes || {} };
+                    schema:data.schema, params:data.params, entries:data.entries, notes:data.notes || {} };
   download(new Blob([JSON.stringify(payload, null, 1)], {type:"application/json"}),
            "pegel-sicherung-" + todayKey() + ".json");
   toast("Sicherung geladen");
@@ -1735,8 +1813,8 @@ async function importJson(text){
     ok: "Einspielen", danger: true
   });
   if(!ok) return;
-  data = { params: obj.params, entries: obj.entries, notes: obj.notes || {}, phaseSeen: !!obj.phaseSeen };
-  ensurePhase();
+  data = { params: obj.params, entries: obj.entries, notes: obj.notes || {}, schema: obj.schema };
+  migrate();
   view.pair = null; view.hidden = {};
   await Store.save(data);
   renderAll();
@@ -1780,21 +1858,30 @@ function importCSV(text){
   const colNames = start === 1 ? header.slice(1)
                                : header.slice(1).map((_,i) => "Spalte " + (i+2));
 
-  /* Spalte nur aus Tief/Dazwischen/Hoch: gehört zur Welle */
-  const isPhaseCol = c => {
-    const v = lines.slice(start).map(l => (splitLine(l, d)[c] || "").trim()).filter(Boolean);
-    return v.length > 0 && v.every(x => isNaN(x) && parsePhase(x) != null);
-  };
+  const cellsOf = c => lines.slice(start).map(l => (splitLine(l, d)[c] || "").trim()).filter(Boolean);
   const map = colNames.map((name, ci) => {
     const clean = name.trim();
     if(/^(notiz|notizen|note|notes|bemerkung)$/i.test(clean)) return NOTE_COL;
-    let p = data.params.find(x => x.name.toLowerCase() === clean.toLowerCase());
-    if(!p && clean && isPhaseCol(ci+1)){
-      p = phaseParam();
-      if(!p){ p = { id: uid(), name: clean, type: "phase" }; data.params.unshift(p); }
+    if(!clean) return null;
+    const byName = n => data.params.find(x => x.name.toLowerCase() === n.toLowerCase());
+    const vals = cellsOf(ci+1);
+    const fits = t => vals.length > 0 && vals.every(v => parseChoice({ type: t }, v) != null);
+    let p = byName(clean);
+    if(p && isChoice(p) && vals.length && !fits(p.type)){   /* alte 1–10-Spalte gleichen Namens */
+      p = byName(clean + OLD_SCALE);
+      if(!p){ p = { id: uid(), name: clean + OLD_SCALE, archived: true }; data.params.push(p); }
     }
-    if(!p && clean){ p = { id: uid(), name: clean }; data.params.push(p); }
-    return p ? p.id : null;
+    if(!p){
+      const types = Object.keys(KINDS).filter(fits);
+      if(types.length){
+        const t = types.find(x => KINDS[x].name.toLowerCase() === clean.toLowerCase()) ||
+                  types.find(x => !data.params.some(q => q.type === x));
+        if(!t) return null;
+        p = data.params.find(q => q.type === t);
+        if(!p){ p = { id: uid(), name: clean, type: t }; data.params.push(p); }
+      }else{ p = { id: uid(), name: clean }; data.params.push(p); }
+    }
+    return p.id;
   });
 
   let days = 0, values = 0, skipped = 0, notes = 0;
@@ -1810,8 +1897,9 @@ function importCSV(text){
       if(raw === "") continue;
       if(pid === NOTE_COL){ data.notes[key] = raw; notes++; touched = true; continue; }
       let v;
-      if(isPhase(data.params.find(x => x.id === pid))){
-        v = parsePhase(raw);
+      const cp = data.params.find(x => x.id === pid);
+      if(isChoice(cp)){
+        v = parseChoice(cp, raw);
         if(v == null) continue;
       }else{
         v = Math.round(parseFloat(raw.replace(",",".")));
@@ -1919,11 +2007,6 @@ document.getElementById("addParam").addEventListener("click", async () => {
   toast(name + " angelegt");
 });
 
-document.getElementById("addPhase").addEventListener("click", () => {
-  data.params.unshift({ id: uid(), name: "Welle", type: "phase" });
-  view.pair = null; queueSave(); renderAll();
-});
-
 document.getElementById("importBtn").addEventListener("click", () =>
   document.getElementById("fileInput").click());
 document.getElementById("fileInput").addEventListener("change", e => {
@@ -1957,8 +2040,8 @@ document.getElementById("wipeBtn").addEventListener("click", async () => {
   });
   if(!ok) return;
   data = { params: DEFAULT_PARAMS.map(n => ({ id: uid(), name: n })), entries: {}, notes: {} };
-  ensurePhase();
-  view = { tab: view.tab, date: todayKey(), range: 90, ma: 7, hidden: {}, pair: null };
+  migrate();
+  view = { tab: view.tab, date: todayKey(), range: 90, ma: 7, hidden: {}, pair: null, cmp: null };
   await Store.save(data);
   renderAll();
   toast("Alles gelöscht");
@@ -1988,10 +2071,14 @@ window.addEventListener("resize", () => {
     data = stored;
     if(!data.entries) data.entries = {};
     if(!data.notes)   data.notes = {};
-    if(ensurePhase()) await Store.save(data);
+    if(!(data.schema >= 2)){
+      /* Stand vor der Umstellung einmalig aufheben */
+      try{ localStorage.setItem(KEY + ":vor-umstellung", JSON.stringify(data)); }catch(e){}
+      migrate(); await Store.save(data);
+    }
   }else{
     data.params = DEFAULT_PARAMS.map(n => ({ id: uid(), name: n }));
-    ensurePhase();
+    migrate();
     await Store.save(data);
   }
   switchTab("entry");
