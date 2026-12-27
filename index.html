@@ -213,6 +213,28 @@ section[hidden]{display:none}
 .ruler span{flex:1;text-align:center}
 .ruler span.q{color:transparent}
 
+/* Welle: drei Stufen statt Skala */
+.phase-ask{font-size:13.5px;color:var(--ink-2);margin:-3px 0 8px}
+.phase{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.phase button{
+  display:flex;flex-direction:column;align-items:center;gap:5px;
+  padding:9px 4px 10px;border:1px solid var(--rule);border-radius:var(--r);
+  background:var(--panel);color:var(--ink-2);font-size:13.5px;
+}
+.phase svg{width:58px;height:26px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+.phase circle{fill:currentColor;stroke:none}
+.phase button[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--paper);font-weight:600}
+
+.phase-tab{
+  width:100%;border-collapse:collapse;margin-top:12px;font-size:13.5px;
+  background:var(--panel);border:1px solid var(--rule);
+}
+.phase-tab th,.phase-tab td{padding:8px 9px;border-top:1px solid var(--hair);text-align:right}
+.phase-tab th:first-child{text-align:left;font-weight:600;overflow-wrap:anywhere}
+.phase-tab thead th{border-top:none;font-size:12px;font-weight:600;color:var(--ink-2)}
+.phase-tab td{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.phase-tab small{display:block;font-size:10px;color:var(--ink-3)}
+
 /* Notiz */
 .notefield{
   width:100%;margin-top:10px;padding:12px 13px;min-height:78px;resize:vertical;
@@ -510,6 +532,11 @@ nav svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.6;st
   <div class="sec">Mittelwerte</div>
   <div class="stats" id="stats"></div>
 
+  <div id="phaseBlock" hidden>
+    <div class="sec" id="phaseTitle"></div>
+    <div id="phaseStats"></div>
+  </div>
+
   <div class="sec">Zusammenhänge</div>
   <div id="findings"></div>
 </section>
@@ -520,6 +547,7 @@ nav svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.6;st
   <div id="paramEditor"></div>
   <div class="btn-row">
     <button class="btn ghost" id="addParam">Parameter hinzufügen</button>
+    <button class="btn ghost" id="addPhase" hidden>Welle hinzufügen</button>
   </div>
 
   <div class="sec">Sicherung</div>
@@ -598,7 +626,9 @@ const Store = {
 
 const PENS = ["--pen-0","--pen-1","--pen-2","--pen-3","--pen-4","--pen-5","--pen-6","--pen-7"];
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const penColor = i => css(PENS[i % PENS.length]);
+/* Die Welle hat keinen Stift und verschiebt deshalb auch keine Farben. */
+const penColor = i => isPhase(data.params[i]) ? css("--ink-2")
+  : css(PENS[scaleParams().indexOf(data.params[i]) % PENS.length]);
 
 function rgba(hex, a){
   const h = hex.replace("#","").trim();
@@ -613,6 +643,30 @@ let view = { tab:"entry", date: todayKey(), range: 90, ma: 7, hidden: {}, pair: 
 let saveTimer = null, noteTimer = null;
 
 const DEFAULT_PARAMS = ["Schlaf","Energie","Konzentration","Stimmung","Bewegung","Stress"];
+
+/* ---------- Welle: Tief / Dazwischen / Hoch, gespeichert als 1 / 2 / 3 ----------
+   Eine Rangfolge, keine Messskala: wird nie gemittelt und nie korreliert. */
+const PHASES = [
+  { v:1, name:"Tief",       cx:14.5, cy:22 },
+  { v:2, name:"Dazwischen", cx:29,   cy:13 },
+  { v:3, name:"Hoch",       cx:43.5, cy:4 }
+];
+const isPhase = p => !!p && p.type === "phase";
+const scaleParams = () => data.params.filter(p => !isPhase(p));
+const phaseParam  = () => data.params.find(isPhase);
+const phaseName   = v => { const f = PHASES.find(x => x.v === v); return f ? f.name : ""; };
+const showVal     = (p, v) => isPhase(p) ? phaseName(v) : v;
+function parsePhase(raw){
+  const f = PHASES.find(x => x.name.toLowerCase() === raw.toLowerCase() || String(x.v) === raw);
+  return f ? f.v : null;
+}
+/* Einmalig anlegen; wer sie entfernt, bekommt sie nicht ungefragt zurück. */
+function ensurePhase(){
+  if(data.phaseSeen) return false;
+  data.phaseSeen = true;
+  if(!phaseParam()) data.params.unshift({ id: uid(), name: "Welle", type: "phase" });
+  return true;
+}
 
 /* ---------- Datum ---------- */
 function todayKey(){ return toKey(new Date()); }
@@ -799,6 +853,7 @@ function renderEntry(){
   document.getElementById("noteBlock").hidden = false;
 
   data.params.forEach((p, i) => {
+    if(isPhase(p)){ host.appendChild(phaseRow(p, k, day[p.id])); return; }
     const col = penColor(i);
     let cur = day[p.id] != null ? day[p.id] : null;
 
@@ -911,6 +966,32 @@ function renderEntry(){
   refreshStatus();
 }
 
+function phaseRow(p, k, cur){
+  const wrap = document.createElement("div");
+  wrap.className = "param";
+  wrap.innerHTML = '<div class="param-head"><span class="param-name"></span></div>' +
+    '<div class="phase-ask">Wo stehst du gerade in deinem Auf und Ab?</div>' +
+    '<div class="phase" role="group"></div>';
+  wrap.querySelector(".param-name").textContent = p.name;
+  const box = wrap.querySelector(".phase");
+  box.setAttribute("aria-label", p.name);
+  const paint = () => [...box.children].forEach((b, i) =>
+    b.setAttribute("aria-pressed", String(PHASES[i].v === cur)));
+  PHASES.forEach(ph => {
+    const b = document.createElement("button");
+    b.innerHTML = '<svg viewBox="0 0 58 26" aria-hidden="true">' +
+      '<path d="M2 11C6 17 10 22 14.5 22C24 22 34 4 43.5 4C48 4 52 9 56 15"/>' +
+      '<circle cx="' + ph.cx + '" cy="' + ph.cy + '" r="4"/></svg>' + ph.name;
+    b.addEventListener("click", () => {
+      cur = cur === ph.v ? null : ph.v;   /* nochmal tippen löscht */
+      paint(); setValue(k, p.id, cur);
+    });
+    box.appendChild(b);
+  });
+  paint();
+  return wrap;
+}
+
 function refreshStatus(){
   const day = data.entries[view.date] || {};
   const filled = data.params.filter(p => day[p.id] != null).length;
@@ -982,7 +1063,7 @@ function daysInView(){
   while(cur <= last && guard++ < 4000){ out.push(cur); cur = shiftKey(cur, 1); }
   return out;
 }
-function activeParams(){ return data.params.filter(p => !view.hidden[p.id]); }
+function activeParams(){ return scaleParams().filter(p => !view.hidden[p.id]); }
 function avgOf(arr){
   const v = arr.filter(x => x != null);
   return v.length ? v.reduce((s,x)=>s+x,0)/v.length : null;
@@ -1016,13 +1097,16 @@ function renderTrend(animate){
   document.getElementById("chartTo").textContent   = days.length ? shortDate(days[days.length-1]) : "";
   drawChart(days, animate !== false);
   renderStats(days);
+  renderPhase(days);
   renderFindings(days);
 }
 
 function drawChart(days, animate){
   const cv = document.getElementById("chart");
   const cssW = cv.parentElement.clientWidth;
-  const cssH = 260;
+  const pp = phaseParam();
+  const band = pp && !view.hidden[pp.id] ? { name: pp.name, raw: seriesFor(pp.id, days) } : null;
+  const cssH = band ? 296 : 260;
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   cv.width = Math.round(cssW*dpr); cv.height = Math.round(cssH*dpr);
   cv.style.height = cssH + "px";
@@ -1030,10 +1114,10 @@ function drawChart(days, animate){
   g.setTransform(dpr,0,0,dpr,0,0);
   g.clearRect(0,0,cssW,cssH);
 
-  const L=28, R=12, T=16, B=22;
+  const L=28, R=12, T=16, B=band ? 58 : 22;
   const w = cssW-L-R, h = cssH-T-B;
 
-  if(days.length < 2 || !activeParams().length){
+  if(days.length < 2 || (!activeParams().length && !band)){
     plot = null;
     g.fillStyle = css("--ink-3"); g.font = "13px " + css("--sans");
     g.textAlign = "center";
@@ -1048,7 +1132,7 @@ function drawChart(days, animate){
     return { name: p.name, color: penColor(idx), raw: raw, ma: movingAvg(raw, view.ma) };
   });
 
-  plot = { g, days, layers, L, R, T, B, w, h, cssW, cssH,
+  plot = { g, days, layers, band, L, R, T, B, w, h, cssW, cssH,
            X: i => L + (days.length===1 ? w/2 : (i/(days.length-1))*w),
            Y: v => T + h - ((v-1)/9)*h };
 
@@ -1064,7 +1148,7 @@ function drawChart(days, animate){
 
 function paintChart(prog, hi){
   if(!plot) return;
-  const { g, days, layers, L, T, w, h, cssW, cssH, X, Y } = plot;
+  const { g, days, layers, band, L, T, w, h, cssW, cssH, X, Y } = plot;
   g.clearRect(0, 0, cssW, cssH);
 
   /* Raster */
@@ -1097,6 +1181,15 @@ function paintChart(prog, hi){
   /* Kurven, links nach rechts aufgedeckt */
   g.save();
   g.beginPath(); g.rect(L-2, 0, (L + w*prog + 1)-(L-2), cssH); g.clip();
+  if(band){   /* Welle als Streifen unter der Kurve: Balkenhöhe = Stufe */
+    const step = w / (days.length-1), bw = Math.max(1, Math.min(14, step*0.8));
+    g.fillStyle = css("--ink-2");
+    band.raw.forEach((v,i) => {
+      if(v == null) return;
+      const x0 = Math.max(L, X(i)-bw/2), x1 = Math.min(L+w, X(i)+bw/2);
+      g.fillRect(x0, cssH-4-v*9, x1-x0, v*9);
+    });
+  }
   layers.forEach(ly => {
     let pen = false;
     g.lineJoin = "round"; g.lineCap = "round";
@@ -1177,6 +1270,11 @@ function paintChart(prog, hi){
       any = true;
       html += '<div><span style="background:' + ly.color + '"></span>' + ly.name + " " + v + '</div>';
     });
+    if(plot.band && plot.band.raw[i] != null){
+      any = true;
+      html += '<div><span style="background:var(--ink-2)"></span>' +
+              escapeHtml(plot.band.name) + " " + phaseName(plot.band.raw[i]) + '</div>';
+    }
     if(!any) html += '<div style="color:var(--ink-3)">nichts erfasst</div>';
     ro.innerHTML = html;
     ro.classList.add("on");
@@ -1234,6 +1332,64 @@ function renderStats(days){
   });
 }
 
+/* ---------- Welle auswerten ---------- */
+/* Eine Welle reicht vom Beginn eines Tiefs bis zum Beginn des nächsten,
+   sofern dazwischen ein Hoch lag. Unbeobachtete Anfänge zählen nicht:
+   das erste Tief der Aufzeichnung und das erste nach mehr als 7 Tagen Lücke. */
+function waveLengths(id){
+  const keys = Object.keys(data.entries).filter(k => data.entries[k][id] != null).sort();
+  const gap = (a, b) => Math.round((fromKey(b) - fromKey(a)) / 86400000);
+  const out = [];
+  let last = null, ext = null, start = null;
+  keys.forEach(k => {
+    const v = data.entries[k][id];
+    if(last && gap(last, k) > 7){ ext = null; start = null; }
+    last = k;
+    if(v === 2 || v === ext) return;
+    if(v === 1 && ext === 3){
+      if(start) out.push(gap(start, k));
+      start = k;
+    }
+    ext = v;
+  });
+  return out;
+}
+function renderPhase(days){
+  const p = phaseParam();
+  document.getElementById("phaseBlock").hidden = !p;
+  if(!p) return;
+  document.getElementById("phaseTitle").textContent = p.name;
+  const host = document.getElementById("phaseStats");
+  const ph = seriesFor(p.id, days);
+  const count = PHASES.map(x => ph.filter(v => v === x.v).length);
+  if(!count.some(Boolean)){
+    host.innerHTML = '<div class="empty">Noch keine Angabe im gewählten Zeitraum.</div>';
+    return;
+  }
+  const MIN = 5;
+  const rows = scaleParams().map(q => {
+    const s = seriesFor(q.id, days);
+    return '<tr><th scope="row">' + escapeHtml(q.name) + '</th>' + PHASES.map(x => {
+      const vals = s.filter((v, i) => v != null && ph[i] === x.v);
+      return '<td>' + (vals.length >= MIN ? num1(avgOf(vals)) : "—") + '</td>';
+    }).join("") + '</tr>';
+  }).join("");
+
+  const len = waveLengths(p.id).sort((a,b) => a-b);
+  const m = len.length >> 1;
+  const med = len.length % 2 ? len[m] : (len[m-1] + len[m]) / 2;
+  const txt = len.length >= 3
+    ? "Von Tief zu Tief vergehen bei dir im Mittel " + String(med).replace(".", ",") + " Tage (Median; kürzeste " +
+      len[0] + ", längste " + len[len.length-1] + "), aus " + len.length + " vollständigen Wellen aller erfassten Tage."
+    : "Eine typische Wellenlänge steht hier ab drei vollständigen Wellen, bisher: " + len.length + ".";
+
+  host.innerHTML = '<table class="phase-tab"><thead><tr><th></th>' +
+    PHASES.map((x, i) => '<th scope="col">' + x.name + '<small>' + count[i] +
+      (count[i] === 1 ? " Tag" : " Tage") + '</small></th>').join("") +
+    '</tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<p class="hint">Mittelwerte je Stufe, ab ' + MIN + ' Tagen.</p><p class="hint">' + txt + '</p>';
+}
+
 /* ---------- Zusammenhänge im Klartext ---------- */
 function strengthWord(a){
   if(a >= 0.6)  return "starker";
@@ -1252,7 +1408,7 @@ function sentence(nameA, nameB, r){
 function renderFindings(days){
   const host = document.getElementById("findings");
   const ps = data.params;
-  if(ps.length < 2){
+  if(scaleParams().length < 2){
     host.innerHTML = '<div class="empty"><b>Ab zwei Parametern</b>Dann sucht Pegel hier nach Mustern zwischen ihnen.</div>';
     return;
   }
@@ -1260,6 +1416,7 @@ function renderFindings(days){
   const pairs = [];
   for(let i=0; i<ps.length; i++){
     for(let j=i+1; j<ps.length; j++){
+      if(isPhase(ps[i]) || isPhase(ps[j])) continue;
       const res = pearson(series[i], series[j], 0);
       if(res.r != null) pairs.push({ i, j, r: res.r, n: res.n });
     }
@@ -1431,6 +1588,7 @@ const ICON_DEL  = '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h
 const ICON_NOTE = '<svg viewBox="0 0 24 24"><path d="M5 4h14v16l-7-4-7 4z"/></svg>';
 
 function renderData(){
+  document.getElementById("addPhase").hidden = !!phaseParam();
   const host = document.getElementById("paramEditor");
   host.innerHTML = "";
   if(!data.params.length){
@@ -1492,7 +1650,7 @@ function renderData(){
     const b = document.createElement("button");
     b.className = "day-row";
     const vals = data.params.filter(p => data.entries[k][p.id] != null)
-      .map(p => escapeHtml(p.name.slice(0,4)) + " <b>" + data.entries[k][p.id] + "</b>").join(" ");
+      .map(p => escapeHtml(p.name.slice(0,4)) + " <b>" + showVal(p, data.entries[k][p.id]) + "</b>").join(" ");
     const hasNote = data.notes && data.notes[k];
     b.innerHTML =
       '<span class="d">' + shortDate(k) + fromKey(k).getFullYear().toString().slice(2) + '</span>' +
@@ -1558,7 +1716,7 @@ function download(blob, filename){
 }
 function exportJson(){
   const payload = { app:"pegel", version:1, exported:new Date().toISOString(),
-                    params:data.params, entries:data.entries, notes:data.notes || {} };
+                    phaseSeen:!!data.phaseSeen, params:data.params, entries:data.entries, notes:data.notes || {} };
   download(new Blob([JSON.stringify(payload, null, 1)], {type:"application/json"}),
            "pegel-sicherung-" + todayKey() + ".json");
   toast("Sicherung geladen");
@@ -1577,7 +1735,8 @@ async function importJson(text){
     ok: "Einspielen", danger: true
   });
   if(!ok) return;
-  data = { params: obj.params, entries: obj.entries, notes: obj.notes || {} };
+  data = { params: obj.params, entries: obj.entries, notes: obj.notes || {}, phaseSeen: !!obj.phaseSeen };
+  ensurePhase();
   view.pair = null; view.hidden = {};
   await Store.save(data);
   renderAll();
@@ -1621,10 +1780,19 @@ function importCSV(text){
   const colNames = start === 1 ? header.slice(1)
                                : header.slice(1).map((_,i) => "Spalte " + (i+2));
 
-  const map = colNames.map(name => {
+  /* Spalte nur aus Tief/Dazwischen/Hoch: gehört zur Welle */
+  const isPhaseCol = c => {
+    const v = lines.slice(start).map(l => (splitLine(l, d)[c] || "").trim()).filter(Boolean);
+    return v.length > 0 && v.every(x => isNaN(x) && parsePhase(x) != null);
+  };
+  const map = colNames.map((name, ci) => {
     const clean = name.trim();
     if(/^(notiz|notizen|note|notes|bemerkung)$/i.test(clean)) return NOTE_COL;
     let p = data.params.find(x => x.name.toLowerCase() === clean.toLowerCase());
+    if(!p && clean && isPhaseCol(ci+1)){
+      p = phaseParam();
+      if(!p){ p = { id: uid(), name: clean, type: "phase" }; data.params.unshift(p); }
+    }
     if(!p && clean){ p = { id: uid(), name: clean }; data.params.push(p); }
     return p ? p.id : null;
   });
@@ -1641,10 +1809,14 @@ function importCSV(text){
       const raw = (cells[c]||"").trim();
       if(raw === "") continue;
       if(pid === NOTE_COL){ data.notes[key] = raw; notes++; touched = true; continue; }
-      let v = parseFloat(raw.replace(",","."));
-      if(!isFinite(v)) continue;
-      v = Math.round(v);
-      if(v < 1 || v > 10) continue;
+      let v;
+      if(isPhase(data.params.find(x => x.id === pid))){
+        v = parsePhase(raw);
+        if(v == null) continue;
+      }else{
+        v = Math.round(parseFloat(raw.replace(",",".")));
+        if(!(v >= 1 && v <= 10)) continue;
+      }
       if(!data.entries[key]) data.entries[key] = {};
       data.entries[key][pid] = v;
       values++; touched = true;
@@ -1668,7 +1840,7 @@ function exportCSV(){
   all.forEach(k => {
     const e = data.entries[k] || {};
     rows.push([k]
-      .concat(data.params.map(p => e[p.id] == null ? "" : e[p.id]))
+      .concat(data.params.map(p => e[p.id] == null ? "" : showVal(p, e[p.id])))
       .concat([(data.notes && data.notes[k]) || ""])
       .map(csvCell).join(";"));
   });
@@ -1735,7 +1907,7 @@ document.getElementById("maCtl").addEventListener("click", e => {
 });
 
 document.getElementById("addParam").addEventListener("click", async () => {
-  if(data.params.length >= 8){ toast("Mehr als acht Stifte hat der Plotter nicht"); return; }
+  if(scaleParams().length >= 8){ toast("Mehr als acht Stifte hat der Plotter nicht"); return; }
   const name = await sheet({
     title: "Was willst du festhalten?",
     text: "Etwas, das du abends von 1 bis 10 einschätzen kannst.",
@@ -1745,6 +1917,11 @@ document.getElementById("addParam").addEventListener("click", async () => {
   data.params.push({ id: uid(), name: name });
   queueSave(); renderAll();
   toast(name + " angelegt");
+});
+
+document.getElementById("addPhase").addEventListener("click", () => {
+  data.params.unshift({ id: uid(), name: "Welle", type: "phase" });
+  view.pair = null; queueSave(); renderAll();
 });
 
 document.getElementById("importBtn").addEventListener("click", () =>
@@ -1780,6 +1957,7 @@ document.getElementById("wipeBtn").addEventListener("click", async () => {
   });
   if(!ok) return;
   data = { params: DEFAULT_PARAMS.map(n => ({ id: uid(), name: n })), entries: {}, notes: {} };
+  ensurePhase();
   view = { tab: view.tab, date: todayKey(), range: 90, ma: 7, hidden: {}, pair: null };
   await Store.save(data);
   renderAll();
@@ -1810,8 +1988,10 @@ window.addEventListener("resize", () => {
     data = stored;
     if(!data.entries) data.entries = {};
     if(!data.notes)   data.notes = {};
+    if(ensurePhase()) await Store.save(data);
   }else{
     data.params = DEFAULT_PARAMS.map(n => ({ id: uid(), name: n }));
+    ensurePhase();
     await Store.save(data);
   }
   switchTab("entry");
